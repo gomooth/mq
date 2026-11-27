@@ -15,6 +15,7 @@ const (
 	systemRedis   mqSystem = iota // Redis 队列
 	systemKafka                   // Kafka
 	systemHttpsqs                 // HTTPSQS
+	systemRabbit                  // RabbitMQ
 )
 
 // String 返回 MQ 子系统的可读名称。
@@ -26,6 +27,8 @@ func (s mqSystem) String() string {
 		return "kafka"
 	case systemHttpsqs:
 		return "httpsqs"
+	case systemRabbit:
+		return "rabbitmq"
 	default:
 		return "unknown"
 	}
@@ -74,6 +77,15 @@ func NewHttpsqSMessage(queue string, data []byte, pos int64) Message {
 	}
 }
 
+// NewRabbitMessage 创建 RabbitMQ 消息（queue 名即 routing key 语义）。
+func NewRabbitMessage(queue string, data []byte) Message {
+	return Message{
+		system: systemRabbit,
+		Queue:  queue,
+		Data:   data,
+	}
+}
+
 // IsRedis 报告消息是否来自 Redis 队列。
 func (m Message) IsRedis() bool { return m.system == systemRedis }
 
@@ -82,6 +94,9 @@ func (m Message) IsKafka() bool { return m.system == systemKafka }
 
 // IsHttpsqs 报告消息是否来自 HTTPSQS。
 func (m Message) IsHttpsqs() bool { return m.system == systemHttpsqs }
+
+// IsRabbit 报告消息是否来自 RabbitMQ。
+func (m Message) IsRabbit() bool { return m.system == systemRabbit }
 
 // KafkaGroup 返回 Kafka 消费者组。
 // 若消息不是 Kafka 类型则返回错误。

@@ -273,3 +273,13 @@ func TestMqSystem_String_Unknown(t *testing.T) {
 	unknown := mqSystem(99)
 	assert.Equal(t, "unknown", unknown.String())
 }
+
+func TestNewRabbitMessage(t *testing.T) {
+	msg := NewRabbitMessage("my-queue", []byte("hello"))
+	assert.Equal(t, "my-queue", msg.Queue)
+	assert.Equal(t, []byte("hello"), msg.Data)
+	assert.True(t, msg.IsRabbit())
+	assert.False(t, msg.IsRedis())
+	assert.False(t, msg.IsKafka())
+	assert.False(t, msg.IsHttpsqs())
+}

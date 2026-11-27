@@ -23,3 +23,7 @@ func NewKafkaMessage(group, topic string, data []byte) Message {
 func NewHttpsqSMessage(queue string, data []byte, pos int64) Message {
 	return types.NewHttpsqSMessage(queue, data, pos)
 }
+
+func NewRabbitMessage(queue string, data []byte) Message {
+	return types.NewRabbitMessage(queue, data)
+}
