@@ -3,7 +3,7 @@ package metrics
 import (
 	"context"
 
-	"github.com/gomooth/pkg/framework/telemetry"
+	"github.com/gomooth/framework/telemetry"
 	"go.opentelemetry.io/otel/metric"
 )
 

@@ -3,7 +3,7 @@ module github.com/gomooth/mq
 go 1.26.10
 
 require (
-	github.com/gomooth/pkg v0.4.1
+	github.com/gomooth/framework v0.1.0
 	github.com/gomooth/xerror v0.1.0
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/otel v1.47.0

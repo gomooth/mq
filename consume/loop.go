@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/gomooth/pkg/framework/retry"
-	"github.com/gomooth/pkg/framework/telemetry"
+	"github.com/gomooth/framework/retry"
+	"github.com/gomooth/framework/telemetry"
 	mqtraceutil "github.com/gomooth/mq/traceutil"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
