@@ -63,7 +63,7 @@ func (s *RequeueStrategy) OnMessage(
 			s.cfg.Tracker.Remove(key)
 		}
 		if s.cfg.Metrics != nil {
-			s.cfg.Metrics.OnConsume()
+			s.cfg.Metrics.OnSuccess(msg.Queue)
 		}
 		return nil
 	}
@@ -91,7 +91,7 @@ func (s *RequeueStrategy) OnMessage(
 			return nil
 		}
 		if s.cfg.Metrics != nil {
-			s.cfg.Metrics.OnRetry()
+			s.cfg.Metrics.OnRetry(msg.Queue)
 		}
 		return nil
 	}

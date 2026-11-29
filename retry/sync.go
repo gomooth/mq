@@ -71,14 +71,14 @@ func (s *SyncStrategy) OnMessage(
 		})
 		if err == nil {
 			if s.cfg.Metrics != nil {
-				s.cfg.Metrics.OnConsume()
+				s.cfg.Metrics.OnSuccess(msg.Queue)
 			}
 			return nil
 		}
 		lastErr = err
 		if attempt < s.cfg.MaxRetry {
 			if s.cfg.Metrics != nil {
-				s.cfg.Metrics.OnRetry()
+				s.cfg.Metrics.OnRetry(msg.Queue)
 			}
 		}
 	}
