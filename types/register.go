@@ -39,9 +39,9 @@ type QueueOption func(*QueueConfig)
 
 // QueueConfig 队列级别配置
 type QueueConfig struct {
-	Client    any           // httpsqs.IClient（使用 any 避免循环导入）
+	Client    any // httpsqs.IClient（使用 any 避免循环导入）
 	MaxRetry  *int
-	Backoff   any           // retry.BackoffStrategy（使用 any 避免循环导入）
+	Backoff   any // retry.BackoffStrategy（使用 any 避免循环导入）
 	RetryMode *RetryMode
 	FailedFn  FailedHandlerFunc
 }

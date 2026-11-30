@@ -24,11 +24,11 @@ const (
 
 // Base 共享引擎基础结构，各 MQ consumerEngine 内嵌此结构复用生命周期管理
 type Base struct {
-	State       atomic.Int32
-	CancelFunc  context.CancelFunc
-	WG          sync.WaitGroup
-	Logger      *slog.Logger
-	Metrics     interface{} // 使用 interface{} 避免循环导入 mq/internal/metrics
+	State        atomic.Int32
+	CancelFunc   context.CancelFunc
+	WG           sync.WaitGroup
+	Logger       *slog.Logger
+	Metrics      interface{} // 使用 interface{} 避免循环导入 mq/internal/metrics
 	PanicHandler func(any)
 }
 

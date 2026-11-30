@@ -44,4 +44,3 @@ type IProducer interface {
 	Produce(ctx context.Context, dest string, message []byte, opts ...ProduceOption) error
 	ProduceBatch(ctx context.Context, dest string, messages [][]byte, opts ...ProduceOption) error
 }
-

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/gomooth/framework/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 )
 
@@ -25,14 +26,20 @@ func NewProducerMetrics(prefix string) *ProducerMetrics {
 	}
 }
 
-func (m *ProducerMetrics) OnProduce(count int) {
+// OnProduce 记一次成功产出：messages{topic}（count 为本批量）。
+func (m *ProducerMetrics) OnProduce(topic string, count int) {
 	if m != nil && m.produceCounter != nil {
-		m.produceCounter.Add(context.Background(), int64(count))
+		m.produceCounter.Add(context.Background(), int64(count), metric.WithAttributes(
+			attribute.String("topic", topic),
+		))
 	}
 }
 
-func (m *ProducerMetrics) OnError() {
+// OnError 记一次产出失败：errors{topic}。
+func (m *ProducerMetrics) OnError(topic string) {
 	if m != nil && m.errorCounter != nil {
-		m.errorCounter.Add(context.Background(), 1)
+		m.errorCounter.Add(context.Background(), 1, metric.WithAttributes(
+			attribute.String("topic", topic),
+		))
 	}
 }

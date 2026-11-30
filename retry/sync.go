@@ -31,6 +31,12 @@ func NewSyncStrategy(cfg SyncConfig) *SyncStrategy {
 	return &SyncStrategy{cfg: cfg}
 }
 
+// Metrics 暴露策略持有的消费者指标实例（白盒测试按实例同一性断言
+// per-registration 接线用；未配置时返回 nil）。
+func (s *SyncStrategy) Metrics() *metrics.ConsumerMetrics {
+	return s.cfg.Metrics
+}
+
 // SetFailedHandler 设置失败处理回调
 func (s *SyncStrategy) SetFailedHandler(fn types.FailedHandlerFunc) {
 	s.cfg.FailedHandler = fn

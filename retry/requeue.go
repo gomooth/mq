@@ -31,6 +31,12 @@ func NewRequeueStrategy(cfg RequeueConfig) *RequeueStrategy {
 	return &RequeueStrategy{cfg: cfg}
 }
 
+// Metrics 暴露策略持有的消费者指标实例（白盒测试按实例同一性断言
+// per-registration 接线用；未配置时返回 nil）。
+func (r *RequeueStrategy) Metrics() *metrics.ConsumerMetrics {
+	return r.cfg.Metrics
+}
+
 // SetFailedHandler 设置失败处理回调
 func (s *RequeueStrategy) SetFailedHandler(fn types.FailedHandlerFunc) {
 	s.cfg.FailedHandler = fn
