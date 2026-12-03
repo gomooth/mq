@@ -10,7 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/gomooth/framework/xcode"
+	"github.com/gomooth/mq"
 	"github.com/gomooth/xerror"
 )
 
@@ -35,7 +35,7 @@ type Base struct {
 // HealthCheck 检查引擎是否处于运行状态
 func (b *Base) HealthCheck(_ context.Context) error {
 	if b.State.Load() != Running {
-		return xerror.NewXCode(xcode.ErrMQConsume,
+		return xerror.NewXCode(mq.ErrMQConsume,
 			fmt.Sprintf("consumer not running (state=%d)", b.State.Load()))
 	}
 	return nil
