@@ -63,7 +63,7 @@ func TestSyncStrategy_Exhausted(t *testing.T) {
 	err := s.OnMessage(context.Background(), msg, func(_ context.Context, _ types.Message) error {
 		return errors.New("always fail")
 	})
-	assert.Error(t, err)
+	assert.NoError(t, err, "耗尽且安置成功应视为消费完成")
 	assert.True(t, failedCalled, "FailedHandlerFunc should be called on exhaustion")
 	assert.Equal(t, "always fail", failedErr.Error())
 }
@@ -81,8 +81,45 @@ func TestSyncStrategy_DeadLetterOnExhausted(t *testing.T) {
 	err := s.OnMessage(context.Background(), msg, func(_ context.Context, _ types.Message) error {
 		return errors.New("fail")
 	})
-	assert.Error(t, err)
+	assert.NoError(t, err, "死信安置成功应视为消费完成")
 	assert.True(t, dl.called, "DeadLetterHandler should be called on exhaustion")
+}
+
+// TestSyncStrategy_ExhaustedSettledReturnsNil 耗尽且安置成功（failedHandler 直吞）
+// 时 OnMessage 返回 nil：消费完成。
+func TestSyncStrategy_ExhaustedSettledReturnsNil(t *testing.T) {
+	s := NewSyncStrategy(SyncConfig{
+		MaxRetry: 1,
+		Backoff:  testBackoff,
+		FailedHandler: func(_ context.Context, _ types.Message, _ error) {
+		},
+	})
+
+	msg := types.NewRedisMessage("q", []byte("data"))
+	err := s.OnMessage(context.Background(), msg, func(_ context.Context, _ types.Message) error {
+		return errors.New("always fail")
+	})
+	assert.NoError(t, err, "耗尽且安置成功应视为消费完成")
+}
+
+// TestSyncStrategy_ExhaustedDeadLetterFailureReturnsErr 耗尽且死信安置失败时
+// OnMessage 返回死信根因错误：消费未完成，调用方不得清理备份。
+func TestSyncStrategy_ExhaustedDeadLetterFailureReturnsErr(t *testing.T) {
+	dlFailErr := errors.New("dl failed")
+	dl := &mockDeadLetterHandler{retErr: dlFailErr}
+
+	s := NewSyncStrategy(SyncConfig{
+		MaxRetry:   1,
+		Backoff:    testBackoff,
+		DeadLetter: dl,
+	})
+
+	msg := types.NewRedisMessage("q", []byte("data"))
+	err := s.OnMessage(context.Background(), msg, func(_ context.Context, _ types.Message) error {
+		return errors.New("fail")
+	})
+	assert.ErrorIs(t, err, dlFailErr, "死信安置失败应上浮根因错误")
+	assert.True(t, dl.called)
 }
 
 func TestSyncStrategy_ContextCancelled(t *testing.T) {
@@ -120,7 +157,7 @@ func TestSyncStrategy_SetFailedHandler(t *testing.T) {
 	err := s.OnMessage(context.Background(), msg, func(_ context.Context, _ types.Message) error {
 		return errors.New("always fail")
 	})
-	assert.Error(t, err)
+	assert.NoError(t, err, "耗尽且安置成功应视为消费完成")
 	assert.True(t, failedCalled, "SetFailedHandler 设置的回调应被调用")
 	assert.Equal(t, "always fail", failedErr.Error())
 }
@@ -144,17 +181,22 @@ func TestSyncStrategy_SetDeadLetterHandler(t *testing.T) {
 	err := s.OnMessage(context.Background(), msg, func(_ context.Context, _ types.Message) error {
 		return errors.New("fail")
 	})
-	assert.Error(t, err)
+	assert.NoError(t, err, "死信安置成功应视为消费完成")
 	assert.True(t, dl.called, "SetDeadLetterHandler 设置的处理器应被调用")
 	assert.False(t, failedCalled, "死信处理器应优先于 FailedHandler")
 }
 
-// TestSyncStrategy_SetTimeout 验证超时生效，处理函数超过超时时间后返回 context.DeadlineExceeded
+// TestSyncStrategy_SetTimeout 验证超时生效，处理函数超过超时时间后
+// 以 DeadlineExceeded 失败并进入耗尽安置（安置回调收到超时根因）
 func TestSyncStrategy_SetTimeout(t *testing.T) {
+	var settleErr error
 	s := NewSyncStrategy(SyncConfig{
 		MaxRetry: 0,
 	})
 	s.SetTimeout(10 * time.Millisecond)
+	s.SetFailedHandler(func(_ context.Context, _ types.Message, err error) {
+		settleErr = err
+	})
 
 	msg := types.NewRedisMessage("q", []byte("data"))
 	err := s.OnMessage(context.Background(), msg, func(ctx context.Context, _ types.Message) error {
@@ -166,5 +208,6 @@ func TestSyncStrategy_SetTimeout(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	assert.True(t, errors.Is(err, context.DeadlineExceeded), "SetTimeout 设置的超时应生效")
+	assert.NoError(t, err, "耗尽且安置成功应视为消费完成")
+	assert.True(t, errors.Is(settleErr, context.DeadlineExceeded), "SetTimeout 设置的超时应生效")
 }

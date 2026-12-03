@@ -1,8 +1,10 @@
 package consume
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -223,10 +225,14 @@ func TestConsumeLoop_StrategyErrorDoesNotStopLoop(t *testing.T) {
 	}()
 
 	// Send two messages — strategy returns errors but loop should continue
+	// （策略未完成消费后循环节流 1 秒，两条消息间隔约 1 秒）
 	ch <- FetchResult{Data: `{"msg":"first"}`}
 	ch <- FetchResult{Data: `{"msg":"second"}`}
 
-	time.Sleep(100 * time.Millisecond)
+	deadline := time.Now().Add(3 * time.Second)
+	for callCount.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	cancel()
 	<-done
@@ -415,4 +421,246 @@ func TestConsumeLoop_DefaultEmptySleep(t *testing.T) {
 
 	msgs := strategy.getMessages()
 	assert.Empty(t, msgs, "no messages should be processed on empty queue")
+}
+
+// ---------------------------------------------------------------------------
+// Acker（消费完成通知）测试
+// ---------------------------------------------------------------------------
+
+// ackingFetcher 实现 Fetcher + Acker，记录 Ack 调用，可注入 Ack 错误
+type ackingFetcher struct {
+	testFetcher
+	mu         sync.Mutex
+	acked      []string
+	ackErr     error
+	ackCalls   int
+	ackCtxErrs []error
+}
+
+func (f *ackingFetcher) Ack(ctx context.Context, data string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ackCalls++
+	f.ackCtxErrs = append(f.ackCtxErrs, ctx.Err())
+	if f.ackErr != nil {
+		return f.ackErr
+	}
+	f.acked = append(f.acked, data)
+	return nil
+}
+
+func (f *ackingFetcher) getAcked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := make([]string, len(f.acked))
+	copy(cp, f.acked)
+	return cp
+}
+
+func (f *ackingFetcher) getAckCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ackCalls
+}
+
+// ackCtxErrs 记录每次 Ack 收到的 ctx 取消状态（独立生命周期断言用）
+func (f *ackingFetcher) getAckCtxErrs() []error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]error{}, f.ackCtxErrs...)
+}
+
+// TestConsumeLoop_AckOnSuccess 消费成功后 Acker 收到完成通知
+func TestConsumeLoop_AckOnSuccess(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ch := make(chan FetchResult, 10)
+	fetcher := &ackingFetcher{testFetcher: testFetcher{dynamic: ch}}
+	strategy := &testStrategy{}
+
+	cfg := LoopConfig{
+		MQSystem:   "redis",
+		QueueName:  "test-queue",
+		EmptySleep: 10 * time.Millisecond,
+		Tracer:     noop.NewTracerProvider().Tracer("test"),
+	}
+
+	done := make(chan struct{})
+	go func() {
+		ConsumeLoop(ctx, cfg, fetcher, strategy)
+		close(done)
+	}()
+
+	ch <- FetchResult{Data: "msg-1"}
+	ch <- FetchResult{Data: "msg-2"}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for fetcher.getAckCalls() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	assert.Equal(t, []string{"msg-1", "msg-2"}, fetcher.getAcked(), "每条成功消息应恰好通知一次")
+}
+
+// TestConsumeLoop_NoAckOnStrategyError 策略未完成（返回错误）的消息不通知 Ack，循环继续
+func TestConsumeLoop_NoAckOnStrategyError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ch := make(chan FetchResult, 10)
+	fetcher := &ackingFetcher{testFetcher: testFetcher{dynamic: ch}}
+	strategy := &testStrategy{err: errors.New("settle failed")}
+
+	cfg := LoopConfig{
+		MQSystem:   "redis",
+		QueueName:  "test-queue",
+		EmptySleep: 10 * time.Millisecond,
+		Tracer:     noop.NewTracerProvider().Tracer("test"),
+	}
+
+	done := make(chan struct{})
+	go func() {
+		ConsumeLoop(ctx, cfg, fetcher, strategy)
+		close(done)
+	}()
+
+	ch <- FetchResult{Data: "msg-1"}
+	ch <- FetchResult{Data: "msg-2"}
+
+	// 循环不得因策略错误中断：两条消息都被策略收到
+	// （策略未完成消费后循环节流 1 秒，两条消息间隔约 1 秒；上限给足余量）
+	deadline := time.Now().Add(5 * time.Second)
+	for len(strategy.getMessages()) < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	assert.Equal(t, 2, len(strategy.getMessages()), "循环应继续处理后续消息")
+	assert.Empty(t, fetcher.getAcked(), "未完成消费的消息不应通知 Ack")
+	assert.Equal(t, 0, fetcher.getAckCalls(), "未完成消费不应触发 Ack 调用")
+}
+
+// TestConsumeLoop_AckErrorContinues Ack 失败不中断循环且日志可见
+func TestConsumeLoop_AckErrorContinues(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ch := make(chan FetchResult, 10)
+	fetcher := &ackingFetcher{testFetcher: testFetcher{dynamic: ch}, ackErr: errors.New("redis down")}
+	strategy := &testStrategy{}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	cfg := LoopConfig{
+		MQSystem:   "redis",
+		QueueName:  "test-queue",
+		EmptySleep: 10 * time.Millisecond,
+		Tracer:     noop.NewTracerProvider().Tracer("test"),
+		Logger:     logger,
+	}
+
+	done := make(chan struct{})
+	go func() {
+		ConsumeLoop(ctx, cfg, fetcher, strategy)
+		close(done)
+	}()
+
+	ch <- FetchResult{Data: "msg-1"}
+	ch <- FetchResult{Data: "msg-2"}
+
+	// 两次 Ack 尝试都发生（失败不短路后续消息）
+	deadline := time.Now().Add(2 * time.Second)
+	for fetcher.getAckCalls() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	assert.Equal(t, 2, fetcher.getAckCalls(), "Ack 失败不应中断循环")
+	assert.Equal(t, 2, len(strategy.getMessages()), "两条消息均被处理")
+	assert.Contains(t, logBuf.String(), "ack", "Ack 失败应记录日志（不可静默）")
+}
+
+// TestConsumeLoop_SettleFailureLogged 策略未完成消费（安置失败）应记 Warn
+// 日志（queue 与根因可见，运维不靠 metrics 猜）
+func TestConsumeLoop_SettleFailureLogged(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ch := make(chan FetchResult, 10)
+	fetcher := &testFetcher{dynamic: ch}
+	strategy := &testStrategy{err: errors.New("failedstore down")}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	cfg := LoopConfig{
+		MQSystem:   "redis",
+		QueueName:  "test-queue",
+		EmptySleep: 10 * time.Millisecond,
+		Tracer:     noop.NewTracerProvider().Tracer("test"),
+		Logger:     logger,
+	}
+
+	done := make(chan struct{})
+	go func() {
+		ConsumeLoop(ctx, cfg, fetcher, strategy)
+		close(done)
+	}()
+
+	ch <- FetchResult{Data: "msg-1"}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for len(strategy.getMessages()) < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	assert.Contains(t, logBuf.String(), "failedstore down", "安置失败根因应记入日志")
+	assert.Contains(t, logBuf.String(), "test-queue", "日志应带队列名")
+}
+
+// TestConsumeLoop_AckContextIndependent Ack 的 ctx 独立于循环生命周期：
+// 处理完成的瞬间停机（OnMessage 内取消），Ack 仍拿到可用 ctx 完成清理——
+// 否则优雅停机窗口内处理完成的消息必然重投一次。
+func TestConsumeLoop_AckContextIndependent(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	ch := make(chan FetchResult, 10)
+	fetcher := &ackingFetcher{testFetcher: testFetcher{dynamic: ch}}
+
+	// 策略：消息处理成功，完成的瞬间停机开始
+	strategy := &cancelingStrategy{cancel: cancel, err: nil}
+
+	cfg := LoopConfig{
+		MQSystem:   "redis",
+		QueueName:  "test-queue",
+		EmptySleep: 10 * time.Millisecond,
+		Tracer:     noop.NewTracerProvider().Tracer("test"),
+	}
+
+	ch <- FetchResult{Data: "msg-1"}
+
+	done := make(chan struct{})
+	go func() {
+		ConsumeLoop(ctx, cfg, fetcher, strategy)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ConsumeLoop should exit after context cancel")
+	}
+
+	assert.Equal(t, 1, fetcher.getAckCalls(), "处理完成的消息应收到 Ack")
+	for _, e := range fetcher.getAckCtxErrs() {
+		assert.NoError(t, e, "Ack 收到的 ctx 不得已取消（独立生命周期）")
+	}
 }

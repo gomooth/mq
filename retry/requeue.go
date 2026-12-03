@@ -55,6 +55,9 @@ func (s *RequeueStrategy) SetTimeout(d time.Duration) {
 // OnMessage 对消息执行再入队重试策略。
 // 失败时通过 Tracker 跟踪重试次数，未达上限则重新入队；
 // 达到上限后调用 HandleExhausted。
+// 返回 nil 表示消费完成（处理成功，或安置成功——含再入队成功）；
+// 非 nil 表示消费未完成（上下文取消，或安置失败——错误为安置根因），
+// 调用方不得清理该消息的备份/确认标记。
 func (s *RequeueStrategy) OnMessage(
 	ctx context.Context,
 	msg types.Message,
@@ -75,8 +78,7 @@ func (s *RequeueStrategy) OnMessage(
 	}
 
 	if s.cfg.Tracker == nil {
-		HandleExhausted(ctx, s.cfg.Metrics, s.cfg.DeadLetter, s.cfg.FailedHandler, msg, err)
-		return nil
+		return settleOnExhausted(ctx, s.cfg, msg, err)
 	}
 
 	key := attempt_tracker.MessageKey(string(msg.Data))
@@ -93,8 +95,7 @@ func (s *RequeueStrategy) OnMessage(
 		}
 		if requeueErr := s.cfg.Requeue(ctx, msg); requeueErr != nil {
 			s.cfg.Tracker.Remove(key)
-			HandleExhausted(ctx, s.cfg.Metrics, s.cfg.DeadLetter, s.cfg.FailedHandler, msg, err)
-			return nil
+			return settleOnExhausted(ctx, s.cfg, msg, err)
 		}
 		if s.cfg.Metrics != nil {
 			s.cfg.Metrics.OnRetry(msg.Queue)
@@ -103,7 +104,16 @@ func (s *RequeueStrategy) OnMessage(
 	}
 
 	s.cfg.Tracker.Remove(key)
-	HandleExhausted(ctx, s.cfg.Metrics, s.cfg.DeadLetter, s.cfg.FailedHandler, msg, err)
+	return settleOnExhausted(ctx, s.cfg, msg, err)
+}
+
+// settleOnExhausted 耗尽安置：安置成功返回 nil（消费完成），
+// 安置失败返回安置根因错误（消费未完成）。
+func settleOnExhausted(ctx context.Context, cfg RequeueConfig, msg types.Message, lastErr error) error {
+	settled, settleErr := HandleExhausted(ctx, cfg.Metrics, cfg.DeadLetter, cfg.FailedHandler, msg, lastErr)
+	if !settled {
+		return settleErr
+	}
 	return nil
 }
 

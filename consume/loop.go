@@ -5,6 +5,7 @@ package consume
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/gomooth/framework/retry"
@@ -27,6 +28,13 @@ type Fetcher interface {
 	Fetch(ctx context.Context) FetchResult
 }
 
+// Acker 消费完成通知接口（可选）。实现 Fetcher 的引擎可实现此接口：
+// 消息消费完成（handler 成功，或重试耗尽且已安置）后消费循环调用 Ack，
+// 引擎据此清理备份队列等收尾；未实现则跳过（引擎自身无备份协议时）。
+type Acker interface {
+	Ack(ctx context.Context, data string) error
+}
+
 // LoopConfig 消费循环配置
 type LoopConfig struct {
 	MQSystem      string // "redis" | "httpsqs"
@@ -36,12 +44,21 @@ type LoopConfig struct {
 	PauseDuration time.Duration
 	Backoff       retry.BackoffStrategy
 	Tracer        trace.Tracer
+	Logger        *slog.Logger // 可选；未设置时用 slog.Default()
 }
 
 // RetryStrategy 重试策略接口（消费循环层面）
 type RetryStrategy interface {
 	OnMessage(ctx context.Context, queue string, data []byte) error
 }
+
+// settleFailurePause 策略未完成消费（安置失败）后的节流间隔：
+// 防止安置依赖（如失败落库）持续故障时消费热循环。
+const settleFailurePause = time.Second
+
+// ackTimeout 消费完成通知（Ack）的独立超时：脱离循环 ctx 生命周期，
+// 优雅停机期间处理完成的消息仍可完成备份清理。
+const ackTimeout = 5 * time.Second
 
 // ConsumeLoop 通用消费循环，适用于 redis/httpsqs 的主动拉取模式。
 // kafka 不使用此循环（其消费模式基于 sarama ConsumerGroup 回调）。
@@ -69,6 +86,13 @@ func ConsumeLoop(
 	if tracer == nil {
 		tracer = telemetry.Tracer(fmt.Sprintf("mq.%s.consumer", cfg.MQSystem))
 	}
+
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	acker, _ := fetcher.(Acker)
 
 	attempt := uint(0)
 
@@ -142,9 +166,35 @@ func ConsumeLoop(
 				span.End()
 				return
 			}
+			// 消费未完成（安置失败等）：记日志（根因与队列可见）、节流防热循环后继续
+			logger.Warn("mq consume settle failed, message kept for redelivery",
+				"mq_system", cfg.MQSystem,
+				"queue", cfg.QueueName,
+				"err", err.Error(),
+			)
+			span.End()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(settleFailurePause):
+			}
 		} else {
 			span.SetStatus(codes.Ok, "")
+			span.End()
+			// 消费完成：通知 fetcher 清理备份等收尾；失败时消息将重投。
+			// Ack 用脱离循环生命周期的独立 ctx——优雅停机时处理完成的消息
+			// 仍能完成清理（否则停机窗口消息必重投一次）
+			if acker != nil {
+				ackCtx, ackCancel := context.WithTimeout(context.WithoutCancel(ctx), ackTimeout)
+				if ackErr := acker.Ack(ackCtx, result.Data); ackErr != nil {
+					logger.Warn("mq consume ack failed, message will be redelivered",
+						"mq_system", cfg.MQSystem,
+						"queue", cfg.QueueName,
+						"err", ackErr.Error(),
+					)
+				}
+				ackCancel()
+			}
 		}
-		span.End()
 	}
 }

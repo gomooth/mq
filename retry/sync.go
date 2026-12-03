@@ -54,6 +54,9 @@ func (s *SyncStrategy) SetTimeout(d time.Duration) {
 
 // OnMessage 对消息执行同步重试策略。
 // 首次执行 + 最多 MaxRetry 次重试；全部失败后调用 HandleExhausted。
+// 返回 nil 表示消费完成（处理成功，或耗尽且安置成功）；非 nil 表示
+// 消费未完成（上下文取消，或耗尽且安置失败——错误为安置根因），
+// 调用方不得清理该消息的备份/确认标记。
 func (s *SyncStrategy) OnMessage(
 	ctx context.Context,
 	msg types.Message,
@@ -88,6 +91,9 @@ func (s *SyncStrategy) OnMessage(
 			}
 		}
 	}
-	HandleExhausted(ctx, s.cfg.Metrics, s.cfg.DeadLetter, s.cfg.FailedHandler, msg, lastErr)
-	return lastErr
+	settled, settleErr := HandleExhausted(ctx, s.cfg.Metrics, s.cfg.DeadLetter, s.cfg.FailedHandler, msg, lastErr)
+	if !settled {
+		return settleErr
+	}
+	return nil
 }

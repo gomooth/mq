@@ -163,6 +163,84 @@ func TestRequeueStrategy_RequeueFail(t *testing.T) {
 	assert.True(t, failedCalled, "should call FailedHandler when requeue fails")
 }
 
+// TestRequeueStrategy_ExhaustedSettledReturnsNil 耗尽且安置成功（failedHandler
+// 直吞）时 OnMessage 返回 nil：消费完成。
+func TestRequeueStrategy_ExhaustedSettledReturnsNil(t *testing.T) {
+	tracker := attempt_tracker.NewAttemptTracker(
+		attempt_tracker.WithMaxAge(time.Minute),
+		attempt_tracker.WithCleanInterval(time.Hour),
+	)
+	defer tracker.Close()
+
+	s := NewRequeueStrategy(RequeueConfig{
+		MaxRetry: 1,
+		Tracker:  tracker,
+		Requeue:  func(_ context.Context, _ types.Message) error { return nil },
+		FailedHandler: func(_ context.Context, _ types.Message, _ error) {
+		},
+	})
+
+	msg := types.NewRedisMessage("q", []byte("data"))
+	err := s.OnMessage(context.Background(), msg, func(_ context.Context, _ types.Message) error {
+		return errors.New("fail")
+	})
+	assert.NoError(t, err, "耗尽且安置成功应视为消费完成")
+}
+
+// TestRequeueStrategy_ExhaustedDeadLetterFailureReturnsErr 耗尽且死信安置
+// 失败时 OnMessage 返回死信根因错误：消费未完成，调用方不得清理备份。
+func TestRequeueStrategy_ExhaustedDeadLetterFailureReturnsErr(t *testing.T) {
+	dlFailErr := errors.New("dl failed")
+	dl := &mockDeadLetterHandler{retErr: dlFailErr}
+
+	tracker := attempt_tracker.NewAttemptTracker(
+		attempt_tracker.WithMaxAge(time.Minute),
+		attempt_tracker.WithCleanInterval(time.Hour),
+	)
+	defer tracker.Close()
+
+	s := NewRequeueStrategy(RequeueConfig{
+		MaxRetry:  1,
+		Tracker:   tracker,
+		Requeue:   func(_ context.Context, _ types.Message) error { return nil },
+		DeadLetter: dl,
+	})
+
+	msg := types.NewRedisMessage("q", []byte("data"))
+	err := s.OnMessage(context.Background(), msg, func(_ context.Context, _ types.Message) error {
+		return errors.New("fail")
+	})
+	assert.ErrorIs(t, err, dlFailErr, "死信安置失败应上浮根因错误")
+	assert.True(t, dl.called)
+}
+
+// TestRequeueStrategy_RequeueFailDeadLetterFailureReturnsErr 再入队失败走
+// 耗尽安置，死信安置也失败时错误上浮（两个失败根因中安置错误优先外浮）。
+func TestRequeueStrategy_RequeueFailDeadLetterFailureReturnsErr(t *testing.T) {
+	dlFailErr := errors.New("dl failed")
+	dl := &mockDeadLetterHandler{retErr: dlFailErr}
+
+	tracker := attempt_tracker.NewAttemptTracker(
+		attempt_tracker.WithMaxAge(time.Minute),
+		attempt_tracker.WithCleanInterval(time.Hour),
+	)
+	defer tracker.Close()
+
+	s := NewRequeueStrategy(RequeueConfig{
+		MaxRetry:   1,
+		Tracker:    tracker,
+		Requeue:    func(_ context.Context, _ types.Message) error { return errors.New("requeue failed") },
+		DeadLetter: dl,
+	})
+
+	msg := types.NewRedisMessage("q", []byte("data"))
+	err := s.OnMessage(context.Background(), msg, func(_ context.Context, _ types.Message) error {
+		return errors.New("handle fail")
+	})
+	assert.ErrorIs(t, err, dlFailErr, "再入队失败转安置失败时根因应上浮")
+	assert.True(t, dl.called)
+}
+
 func TestRequeueStrategy_Close(t *testing.T) {
 	tracker := attempt_tracker.NewAttemptTracker(
 		attempt_tracker.WithMaxAge(time.Minute),
