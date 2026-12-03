@@ -109,7 +109,11 @@ func (s *RequeueStrategy) OnMessage(
 
 // settleOnExhausted 耗尽安置：安置成功返回 nil（消费完成），
 // 安置失败返回安置根因错误（消费未完成）。
+// 停机中断（ctx 取消）例外：非失败，不安置——消息由引擎层保留重投。
 func settleOnExhausted(ctx context.Context, cfg RequeueConfig, msg types.Message, lastErr error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	settled, settleErr := HandleExhausted(ctx, cfg.Metrics, cfg.DeadLetter, cfg.FailedHandler, msg, lastErr)
 	if !settled {
 		return settleErr

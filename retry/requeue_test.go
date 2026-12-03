@@ -200,9 +200,9 @@ func TestRequeueStrategy_ExhaustedDeadLetterFailureReturnsErr(t *testing.T) {
 	defer tracker.Close()
 
 	s := NewRequeueStrategy(RequeueConfig{
-		MaxRetry:  1,
-		Tracker:   tracker,
-		Requeue:   func(_ context.Context, _ types.Message) error { return nil },
+		MaxRetry:   1,
+		Tracker:    tracker,
+		Requeue:    func(_ context.Context, _ types.Message) error { return nil },
 		DeadLetter: dl,
 	})
 
@@ -403,4 +403,39 @@ func TestRequeueStrategy_SetTimeout(t *testing.T) {
 		}
 	})
 	assert.True(t, errors.Is(failedErr, context.DeadlineExceeded), "SetTimeout 设置的超时应生效")
+}
+
+// TestRequeueStrategy_CancelDuringHandleSkipsSettle 处理中停机（handler 内
+// ctx 取消并返回错误）不进耗尽安置——取消是中断不是失败（与 sync 侧同款
+// 契约；requeue 路径独立锚定）。
+func TestRequeueStrategy_CancelDuringHandleSkipsSettle(t *testing.T) {
+	tracker := attempt_tracker.NewAttemptTracker(
+		attempt_tracker.WithMaxAge(time.Minute),
+		attempt_tracker.WithCleanInterval(time.Hour),
+	)
+	defer tracker.Close()
+
+	var settleCalled bool
+	failedFn := func(_ context.Context, _ types.Message, _ error) {
+		settleCalled = true
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	handler := types.FuncHandler(func(_ context.Context, _ types.Message) error {
+		cancel() // 停机打断处理（tracker increment 后、耗尽分支前）
+		return errors.New("interrupted")
+	})
+
+	s := NewRequeueStrategy(RequeueConfig{
+		MaxRetry:      1,
+		Tracker:       tracker,
+		Requeue:       func(_ context.Context, _ types.Message) error { return nil },
+		FailedHandler: failedFn,
+	})
+
+	msg := types.NewRedisMessage("q", []byte("data"))
+	err := s.OnMessage(ctx, msg, handler.Handle)
+
+	assert.True(t, errors.Is(err, context.Canceled), "停机中断应返回取消错误")
+	assert.False(t, settleCalled, "停机中断不得进入耗尽安置")
 }

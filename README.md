@@ -30,9 +30,17 @@ backup 协议、rabbit 的 ack 机制、kafka 的 offset commit。
 | 引擎 | 投递保证 | 重试缺省 | trace 方案 | 已知限制 |
 |---|---|---|---|---|
 | redis | at-least-once：消息原子转入 backup 后投递，消费完成后 `LREM` 移除；停机/安置失败时消息保留 backup（非破坏性轮转重投，头部消息持续安置失败会阻塞后续——按序取舍） | 3 | JSON payload 注入（`traceutil`） | 单实例视角；多实例同队列消费需 backup 租约/可见性超时（未实现，等首个多实例部署触发） |
-| rabbit | 崩溃即丢：当前 autoAck=true，消息出队即确认（at-most-once on crash）；处理失败走同步重试 + 失败回调落库闭环 | 0 | 无 | manual-ack + QoS 对齐改造中，本表将随发版更新 |
-| kafka | at-least-once：消费组 offset commit（MemoryRetryStore 下水位线延迟提交） | 0 | record headers | 异步重试用 Redis 持久化存储时，Redis 属额外基础设施依赖，客户端由调用方构造注入 |
+| rabbit | at-least-once：manual-ack（消费完成才确认，QoS 预取有界）；处理中崩溃/断线的 unacked 消息由 broker 重投；安置失败 Nack 重回队列 | 3 | AMQP headers 注入/提取 | 停机中断的消息不确认（重投一次）；优雅停机窗口内处理完成的确认可能落在已关连接上——该消息重投一次（at-least-once 合规的重复，非丢失）；多消费者下按 prefetch 分摊 |
+| kafka | at-least-once：消费组 offset commit（MemoryRetryStore 下水位线延迟提交） | 3 | record headers | 异步重试用 Redis 持久化存储时，Redis 属额外基础设施依赖，客户端由调用方构造注入（部署规划须纳入依赖清单） |
 | httpsqs | 拉取即出队：Get 是破坏性读取，协议无原子备份能力（at-most-once on crash） | 3 | JSON payload 注入（`traceutil`） | 如需崩溃不丢的保证，选 redis / kafka |
+
+## EngineConfig 哲学
+
+各驱动仓的 `EngineConfig` 是装配层的稳定面：字段差异（redis 的 Addr、
+kafka 的 Addrs、rabbit 的 URL/Exchange、httpsqs 的 TimeoutSec）是引擎本质
+差异而非漂移；四仓 `NewEngine(cfg) (IConsumeServer, error)` 形态一致、
+空必填构造即报错。深层定制（重试策略、logger、sarama 参数等）统一走
+`NewConsumer` 的 ConsumerOption 族，不经 EngineConfig 膨胀。
 
 ## 消费完成钩子（驱动实现方）
 

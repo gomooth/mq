@@ -211,3 +211,28 @@ func TestSyncStrategy_SetTimeout(t *testing.T) {
 	assert.NoError(t, err, "耗尽且安置成功应视为消费完成")
 	assert.True(t, errors.Is(settleErr, context.DeadlineExceeded), "SetTimeout 设置的超时应生效")
 }
+
+// TestSyncStrategy_CancelDuringHandleSkipsSettle 处理中停机（handler 内
+// ctx 取消并返回错误）不得进入耗尽安置——取消是中断不是失败，消息应
+// 由引擎层保留重投；安置会吞掉消息（默认 failedHandler 仅记日志）。
+func TestSyncStrategy_CancelDuringHandleSkipsSettle(t *testing.T) {
+	var settleCalled bool
+	failedFn := func(_ context.Context, _ types.Message, _ error) {
+		settleCalled = true
+	}
+
+	s := NewSyncStrategy(SyncConfig{
+		MaxRetry:      0,
+		FailedHandler: failedFn,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	msg := types.NewRedisMessage("q", []byte("data"))
+	err := s.OnMessage(ctx, msg, func(ctx context.Context, _ types.Message) error {
+		cancel() // 停机打断处理
+		return ctx.Err()
+	})
+
+	assert.True(t, errors.Is(err, context.Canceled), "停机中断应返回取消错误")
+	assert.False(t, settleCalled, "停机中断不得进入耗尽安置（消息保留重投）")
+}

@@ -91,6 +91,11 @@ func (s *SyncStrategy) OnMessage(
 			}
 		}
 	}
+	// 停机中断（处理中 ctx 取消）：非失败，不安置不确认——消息由
+	// 引擎层保留（backup/unacked）重投，安置会吞掉消息
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	settled, settleErr := HandleExhausted(ctx, s.cfg.Metrics, s.cfg.DeadLetter, s.cfg.FailedHandler, msg, lastErr)
 	if !settled {
 		return settleErr

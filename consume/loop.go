@@ -167,7 +167,7 @@ func ConsumeLoop(
 				return
 			}
 			// 消费未完成（安置失败等）：记日志（根因与队列可见）、节流防热循环后继续
-			logger.Warn("mq consume settle failed, message kept for redelivery",
+			logger.Warn("mq consume settle failed, message not confirmed",
 				"mq_system", cfg.MQSystem,
 				"queue", cfg.QueueName,
 				"err", err.Error(),
