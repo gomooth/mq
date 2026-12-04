@@ -44,3 +44,9 @@ func ShouldEmit(key string, step int64) bool {
 	}
 	return false
 }
+
+// ResetEmitForTest 复位限频状态（测试专用：count=2 复跑幂等——同键跨轮
+// 抑制会让断言日志输出的用例在第二轮静默红）。
+func ResetEmitForTest() {
+	emitStates = sync.Map{}
+}

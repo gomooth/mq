@@ -8,12 +8,15 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"testing"
+	"time"
+
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	"testing"
-	"time"
+
+	"github.com/gomooth/mq/logutil"
 
 	"github.com/stretchr/testify/assert"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -681,6 +684,8 @@ func (s *panicStrategy) OnMessage(_ context.Context, _ string, _ []byte) error {
 }
 
 func TestConsumeLoop_HandlerPanicMarksSpanAndRethrows(t *testing.T) {
+	t.Cleanup(logutil.ResetEmitForTest) // 限频键跨轮抑制防护（count=2 幂等）
+
 	recorder := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 
