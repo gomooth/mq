@@ -6,10 +6,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"time"
 
 	"github.com/gomooth/framework/retry"
 	"github.com/gomooth/framework/telemetry"
+	"github.com/gomooth/mq/logutil"
 	mqtraceutil "github.com/gomooth/mq/traceutil"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -159,7 +161,32 @@ func ConsumeLoop(
 			trace.WithSpanKind(trace.SpanKindConsumer),
 		)
 
-		if err := strategy.OnMessage(msgCtx, cfg.QueueName, []byte(result.Data)); err != nil {
+		// 消息级 panic 恢复：handler panic 时 span 标记 Error、落 panic 日志
+		//（限频防毒消息刷屏）后补 End，再原值上抛交外层自愈循环（engine
+		// SafeGoRestart）重启消费——执行序锁死「日志先于 End」：span 仍在
+		// 录制时链路开启的日志行尾才会自动带 trace_id。
+		var err error
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					span.RecordError(fmt.Errorf("panic: %v", r))
+					span.SetStatus(codes.Error, fmt.Sprintf("panic: %v", r))
+					if logutil.ShouldEmit(fmt.Sprintf("panic:%s:%s", cfg.MQSystem, cfg.QueueName), 256) {
+						logger.ErrorContext(msgCtx, "mq consume handler panic",
+							"mq_system", cfg.MQSystem,
+							"queue", cfg.QueueName,
+							"panic", r,
+							"stack", string(debug.Stack()),
+						)
+					}
+					span.End()
+					panic(r)
+				}
+			}()
+			err = strategy.OnMessage(msgCtx, cfg.QueueName, []byte(result.Data))
+		}()
+
+		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
 			if ctx.Err() != nil {

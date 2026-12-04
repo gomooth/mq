@@ -7,6 +7,11 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"testing"
 	"time"
 
@@ -663,4 +668,60 @@ func TestConsumeLoop_AckContextIndependent(t *testing.T) {
 	for _, e := range fetcher.getAckCtxErrs() {
 		assert.NoError(t, e, "Ack 收到的 ctx 不得已取消（独立生命周期）")
 	}
+}
+
+// panicStrategy OnMessage 必 panic 的测试策略（毒消息形态）。
+type panicStrategy struct {
+	calls atomic.Int32
+}
+
+func (s *panicStrategy) OnMessage(_ context.Context, _ string, _ []byte) error {
+	s.calls.Add(1)
+	panic("poison")
+}
+
+func TestConsumeLoop_HandlerPanicMarksSpanAndRethrows(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ch := make(chan FetchResult, 10)
+	fetcher := &testFetcher{dynamic: ch}
+	strategy := &panicStrategy{}
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+
+	cfg := LoopConfig{
+		MQSystem:  "redis",
+		QueueName: "panic-queue",
+		Tracer:    tp.Tracer("test"),
+		Logger:    logger,
+	}
+
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		ch <- FetchResult{Data: `{"msg":"poison"}`}
+		ConsumeLoop(ctx, cfg, fetcher, strategy)
+	}()
+
+	assert.Equal(t, "poison", recovered, "消息级 panic 应原值上抛给外层自愈循环")
+	assert.Equal(t, int32(1), strategy.calls.Load(), "应恰好处理一次")
+
+	var span sdktrace.ReadOnlySpan
+	for _, s := range recorder.Ended() {
+		if s.Name() == "panic-queue consume" {
+			span = s
+		}
+	}
+	require.NotNil(t, span, "消息 span 应存在")
+	assert.Equal(t, codes.Error, span.Status().Code, "panic 消息的 span 状态应为 Error")
+	assert.NotEmpty(t, span.Events(), "panic 应经 RecordError 落 error 事件")
+
+	out := buf.String()
+	assert.Contains(t, out, "mq consume handler panic", "应落 panic 日志")
+	assert.Contains(t, out, "stack", "panic 日志应含堆栈")
 }
