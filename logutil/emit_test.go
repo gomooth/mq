@@ -2,6 +2,7 @@ package logutil
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -25,4 +26,20 @@ func TestShouldEmit_StepOneAlways(t *testing.T) {
 func TestShouldEmit_KeysIndependent(t *testing.T) {
 	ShouldEmit("test-emit-a", 256)
 	assert.True(t, ShouldEmit("test-emit-b", 256), "不同 key 计数独立")
+}
+
+func TestShouldEmit_WindowResetResumesReporting(t *testing.T) {
+	const key = "test-emit-window"
+	const step = 3
+
+	orig := emitResetWindow
+	emitResetWindow = 50 * time.Millisecond
+	t.Cleanup(func() { emitResetWindow = orig })
+
+	assert.True(t, ShouldEmit(key, step), "首条即报")
+	assert.False(t, ShouldEmit(key, step), "窗口内第 2 条不报")
+
+	// 窗口过期：计数归零、下次必报（稀疏 panic 不因历史计数静默）
+	time.Sleep(80 * time.Millisecond)
+	assert.True(t, ShouldEmit(key, step), "窗口外首条应重报")
 }
