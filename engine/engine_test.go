@@ -88,7 +88,6 @@ func TestBase_SafeGo_PanicWithLogger(t *testing.T) {
 	assert.Contains(t, buf.String(), "goroutine panic recovered")
 }
 
-
 func TestBase_SafeGoRestart_RestartsAfterPanic(t *testing.T) {
 	orig := restartBackoffBase
 	restartBackoffBase = time.Millisecond

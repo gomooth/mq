@@ -8,12 +8,15 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"testing"
+	"time"
+
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	"testing"
-	"time"
+
+	"github.com/gomooth/mq/logutil"
 
 	"github.com/stretchr/testify/assert"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -681,6 +684,8 @@ func (s *panicStrategy) OnMessage(_ context.Context, _ string, _ []byte) error {
 }
 
 func TestConsumeLoop_HandlerPanicMarksSpanAndRethrows(t *testing.T) {
+	t.Cleanup(logutil.ResetEmitForTest) // 限频键跨轮抑制防护（count=2 幂等）
+
 	recorder := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 
@@ -724,4 +729,61 @@ func TestConsumeLoop_HandlerPanicMarksSpanAndRethrows(t *testing.T) {
 	out := buf.String()
 	assert.Contains(t, out, "mq consume handler panic", "应落 panic 日志")
 	assert.Contains(t, out, "stack", "panic 日志应含堆栈")
+}
+
+// TestConsumeLoop_HandlerPanicSingleExceptionEvent 钉死 panic 路径 span 的
+// exception 事件恰一条：消息级 span 的 End 是 recover 消化后、re-panic 前的
+// 普通调用，otel sdk v1.47 End() 内置的 panic 记录不触发，手动 RecordError
+// 是唯一 exception 事件。若 End 被改为 defer 调用且 re-panic（panic 展开
+// 中执行），sdk 会自动再记一条——本测试红即双计形态回归。
+func TestConsumeLoop_HandlerPanicSingleExceptionEvent(t *testing.T) {
+	t.Cleanup(logutil.ResetEmitForTest) // 限频键跨轮抑制防护（count=2 幂等）
+
+	recorder := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ch := make(chan FetchResult, 10)
+	fetcher := &testFetcher{dynamic: ch}
+	strategy := &panicStrategy{}
+	cfg := LoopConfig{
+		MQSystem:  "redis",
+		QueueName: "panic-queue",
+		Tracer:    tp.Tracer("test"),
+		Logger:    slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
+	}
+
+	func() {
+		defer func() { _ = recover() }()
+		ch <- FetchResult{Data: `{"msg":"poison"}`}
+		ConsumeLoop(ctx, cfg, fetcher, strategy)
+	}()
+
+	var span sdktrace.ReadOnlySpan
+	for _, s := range recorder.Ended() {
+		if s.Name() == "panic-queue consume" {
+			span = s
+		}
+	}
+	require.NotNil(t, span, "消息 span 应存在")
+
+	excCount := 0
+	excMessage := ""
+	for _, ev := range span.Events() {
+		if ev.Name != "exception" {
+			continue
+		}
+		excCount++
+		for _, kv := range ev.Attributes {
+			if string(kv.Key) == "exception.message" {
+				excMessage = kv.Value.AsString()
+			}
+		}
+	}
+	assert.Equal(t, 1, excCount,
+		"panic 路径 exception 事件应恰一条：恰一条=无双计；两条=End 在 panic 展开中被 defer 调用触发了 sdk 内置记录")
+	assert.Equal(t, "panic: poison", excMessage,
+		"唯一 exception 事件应是手动 RecordError 落的 panic 值")
 }

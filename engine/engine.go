@@ -14,6 +14,9 @@ import (
 	"github.com/gomooth/mq"
 	"github.com/gomooth/mq/logutil"
 	"github.com/gomooth/xerror"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // 引擎状态常量
@@ -107,7 +110,7 @@ func (b *Base) SafeGoRestart(ctx context.Context, name string, fn func(), panicH
 func GoRestart(ctx context.Context, wg *sync.WaitGroup, logger logutil.Logger, name string, fn func(), panicHandler, basePanicHandler func(any)) {
 	go func() {
 		for attempt := 0; ; attempt++ {
-			panicked, panicVal := runGuarded(wg, logger, name, fn, panicHandler, basePanicHandler)
+			panicked, panicVal := runGuarded(ctx, wg, logger, name, fn, panicHandler, basePanicHandler)
 			if !panicked {
 				return
 			}
@@ -115,21 +118,30 @@ func GoRestart(ctx context.Context, wg *sync.WaitGroup, logger logutil.Logger, n
 				return
 			}
 			wait := restartBackoff(attempt)
+			// 重启决策自带事件 span：入参 ctx 是引擎生命周期 ctx（无链路），
+			// 重启事件独立成链——trace 开启时日志行尾携带本事件 trace_id，
+			// 关闭时 noop 零开销（全局 tracer provider 由平台装配同步）。
+			rctx, span := otel.Tracer("gomooth/mq").Start(ctx, "mq.goroutine.restart",
+				trace.WithAttributes(
+					attribute.String("mq.restart.name", name),
+					attribute.Int("mq.restart.attempt", attempt+1),
+				))
 			if logger != nil {
-				logger.Error("goroutine panic, restarting",
+				logger.ErrorContext(rctx, "goroutine panic, restarting",
 					"name", name,
 					"panic", panicVal,
 					"restarts", attempt+1,
 					"wait", wait.String(),
 				)
 			} else {
-				slog.Error("goroutine panic, restarting",
+				slog.ErrorContext(rctx, "goroutine panic, restarting",
 					"name", name,
 					"panic", panicVal,
 					"restarts", attempt+1,
 					"wait", wait.String(),
 				)
 			}
+			span.End()
 			select {
 			case <-ctx.Done():
 				return
@@ -141,15 +153,20 @@ func GoRestart(ctx context.Context, wg *sync.WaitGroup, logger logutil.Logger, n
 
 // runGuarded 单轮执行：WG 计账 + recover（panic 现场日志与 handler 调用，
 // 与 SafeGo 同语义），返回是否 panic 及 panic 值。
-func runGuarded(wg *sync.WaitGroup, logger logutil.Logger, name string, fn func(), panicHandler, basePanicHandler func(any)) (panicked bool, panicVal any) {
+func runGuarded(ctx context.Context, wg *sync.WaitGroup, logger logutil.Logger, name string, fn func(), panicHandler, basePanicHandler func(any)) (panicked bool, panicVal any) {
 	wg.Add(1)
 	defer wg.Done()
 	defer func() {
 		if r := recover(); r != nil {
 			panicked = true
 			panicVal = r
+			// panic 现场自带事件 span（父 ctx 无链路时独立成链）——
+			// 现场日志（含 stack）行尾携带 trace_id
+			pctx, span := otel.Tracer("gomooth/mq").Start(ctx, "mq.goroutine.panic",
+				trace.WithAttributes(attribute.String("mq.panic.name", name)))
+			defer span.End()
 			if logger != nil {
-				logger.Error("goroutine panic recovered",
+				logger.ErrorContext(pctx, "goroutine panic recovered",
 					"name", name,
 					"panic", r,
 					"stack", string(debug.Stack()),

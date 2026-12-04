@@ -11,11 +11,12 @@ import (
 
 	"github.com/gomooth/framework/retry"
 	"github.com/gomooth/framework/telemetry"
-	"github.com/gomooth/mq/logutil"
-	mqtraceutil "github.com/gomooth/mq/traceutil"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/gomooth/mq/logutil"
+	mqtraceutil "github.com/gomooth/mq/traceutil"
 )
 
 // FetchResult 拉取结果

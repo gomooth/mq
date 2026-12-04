@@ -3,9 +3,10 @@ package retry
 import (
 	"testing"
 
-	"github.com/gomooth/mq/metrics"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/gomooth/mq/metrics"
 )
 
 // 白盒测试弃 reflect 的前提：策略暴露 Metrics 访问器，

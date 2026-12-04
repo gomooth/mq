@@ -8,6 +8,7 @@ import (
 )
 
 func TestShouldEmit(t *testing.T) {
+	t.Cleanup(ResetEmitForTest) // count=2 复跑幂等（跨轮键状态复位）
 	const key = "test-emit-key"
 	const step = 3
 
