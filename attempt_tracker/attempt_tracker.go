@@ -5,6 +5,7 @@ package attempt_tracker
 import (
 	"crypto/sha256"
 	"fmt"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -85,9 +86,14 @@ func (t *AttemptTracker) cleanupLoop() {
 	}
 }
 
-// MessageKey 根据消息内容生成跟踪 key（sha256 前 16 字符）
-func MessageKey(data string) string {
-	h := sha256.Sum256([]byte(data))
+// MessageKey 根据队列名与消息内容生成跟踪 key（sha256 前 16 字符）。
+// 计键并入队列名：不同队列投递相同内容不共享重试计数。
+// 哈希输入对 queue 取长度前缀（len(queue)+":"+queue+data）防拼接歧义：
+// data 为任意字节、任何单一分隔符都可能被内容包含，长度前缀保证
+// (queue, data) 到输入串的映射单射，朴素拼接下 "a"+"bc" 与 "ab"+"c" 会撞键。
+// 同队列同内容共享计数属已知限界（引擎备份按值定位、无消息身份），刻意保留。
+func MessageKey(queue, data string) string {
+	h := sha256.Sum256([]byte(strconv.Itoa(len(queue)) + ":" + queue + data))
 	return fmt.Sprintf("%x", h[:8])
 }
 

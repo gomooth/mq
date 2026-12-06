@@ -68,7 +68,7 @@ func (s *RequeueStrategy) OnMessage(
 	})
 	if err == nil {
 		if s.cfg.Tracker != nil {
-			key := attempt_tracker.MessageKey(string(msg.Data))
+			key := attempt_tracker.MessageKey(msg.Queue, string(msg.Data))
 			s.cfg.Tracker.Remove(key)
 		}
 		if s.cfg.Metrics != nil {
@@ -81,7 +81,7 @@ func (s *RequeueStrategy) OnMessage(
 		return settleOnExhausted(ctx, s.cfg, msg, err)
 	}
 
-	key := attempt_tracker.MessageKey(string(msg.Data))
+	key := attempt_tracker.MessageKey(msg.Queue, string(msg.Data))
 	attempt := s.cfg.Tracker.Increment(key)
 
 	if attempt < s.cfg.MaxRetry {
