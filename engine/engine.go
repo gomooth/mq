@@ -100,17 +100,22 @@ func (b *Base) SafeGoRestart(ctx context.Context, name string, fn func(), panicH
 
 // GoRestart 启动带 panic 自愈的 goroutine：fn panic 被 recover 后按指数退避
 // 重启（panic 现场/重启决策各落一条日志，含重启计数）；fn 正常返回即终态
-// 不重启；重启前与退避等待中检查 ctx（停机不再重启）。wg 每轮 Add/Done，
-// 覆盖**在途的 fn 执行**——退避等待期间计数为 0、Wait 会立即返回，故调用方
-// 停机必须先 cancel ctx 再 Wait（cancel 后退避 goroutine 经 ctx.Done 即时
-// 退出）；只 Wait 不 cancel 会在 worker 待重启时提前放行，有 use-after-close
-// 风险。panicHandler 语义同 SafeGo（每次 recover 后调用，不阻断重启；为 nil
-// 时回退 basePanicHandler）。供不便内嵌 Base 的结构（如 kafka 提交策略
-// worker）以包级形态复用。
+// 不重启；重启前与退避等待中检查 ctx（停机不再重启）。wg 计账覆盖
+// goroutine 全生命期：本函数同步序言（调用方 goroutine）Add 一次、终退
+// Done 一次，存活期间（含退避等待期）计数恒 ≥1——调用方 Wait 严格等到
+// 终退，不存在退避间隙提前放行。停机推荐 cancel-then-Wait：cancel 后
+// 退避等待经 ctx.Done 即时退出、Wait 有界返回；只 Wait 不 cancel 且 fn
+// 持续 panic 时自愈循环不会自行停机、Wait 将一直等待（fn 不响应 ctx 时
+// cancel 后也须等本轮 fn 返回）。goroutine 存活期间其他 goroutine 对
+// 同一 wg 的 Add/Done/Wait 均安全（不存在从零加）。panicHandler 语义同
+// SafeGo（每次 recover 后调用，不阻断重启；为 nil 时回退 basePanicHandler）。
+// 供不便内嵌 Base 的结构（如 kafka 提交策略 worker）以包级形态复用。
 func GoRestart(ctx context.Context, wg *sync.WaitGroup, logger logutil.Logger, name string, fn func(), panicHandler, basePanicHandler func(any)) {
+	wg.Add(1) // 同步序言：调用方 goroutine、先于 go——后续任何 Wait 与之构成可靠先后序
 	go func() {
+		defer wg.Done() // 终退一次：正常返回 / panic 后 ctx 退出 / 退避 select 退出
 		for attempt := 0; ; attempt++ {
-			panicked, panicVal := runGuarded(ctx, wg, logger, name, fn, panicHandler, basePanicHandler)
+			panicked, panicVal := runGuarded(ctx, logger, name, fn, panicHandler, basePanicHandler)
 			if !panicked {
 				return
 			}
@@ -151,11 +156,9 @@ func GoRestart(ctx context.Context, wg *sync.WaitGroup, logger logutil.Logger, n
 	}()
 }
 
-// runGuarded 单轮执行：WG 计账 + recover（panic 现场日志与 handler 调用，
+// runGuarded 单轮执行：recover（panic 现场日志与 handler 调用，
 // 与 SafeGo 同语义），返回是否 panic 及 panic 值。
-func runGuarded(ctx context.Context, wg *sync.WaitGroup, logger logutil.Logger, name string, fn func(), panicHandler, basePanicHandler func(any)) (panicked bool, panicVal any) {
-	wg.Add(1)
-	defer wg.Done()
+func runGuarded(ctx context.Context, logger logutil.Logger, name string, fn func(), panicHandler, basePanicHandler func(any)) (panicked bool, panicVal any) {
 	defer func() {
 		if r := recover(); r != nil {
 			panicked = true

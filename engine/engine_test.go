@@ -155,10 +155,17 @@ func TestBase_SafeGoRestart_NoRestartAfterShutdown(t *testing.T) {
 	// 退避等待窗口内停机——重启不得发生
 	cancel()
 
-	// 再观察一段时间：calls 不得涨到 2
-	time.Sleep(100 * time.Millisecond)
+	waitDone := make(chan struct{})
+	go func() {
+		b.WG.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancel 后 Wait 应有界返回（退避窗内经 ctx.Done 即时退出）")
+	}
 	assert.Equal(t, int32(1), calls.Load(), "停机后不得再重启（退避窗口内退出）")
-	b.WG.Wait()
 }
 
 func TestGoRestart_RestartsAfterPanic(t *testing.T) {
@@ -186,4 +193,75 @@ func TestGoRestart_RestartsAfterPanic(t *testing.T) {
 	}
 	wg.Wait()
 	assert.Equal(t, int32(2), calls.Load(), "panic 后应重启直至正常返回")
+}
+
+// TestGoRestart_PanicLoopShutdownConcurrent 持续 panic 循环 + 并发
+// cancel-then-Wait：旧每轮计账下 Wait 零观察写与下一轮从零加在退避边界
+// 无 happens-before（-race 探针成对触发）；全生命期计账下干净有界退出。
+func TestGoRestart_PanicLoopShutdownConcurrent(t *testing.T) {
+	orig := restartBackoffBase
+	restartBackoffBase = time.Millisecond
+	t.Cleanup(func() { restartBackoffBase = orig })
+
+	var wg sync.WaitGroup
+	var calls atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	GoRestart(ctx, &wg, nil, "test-panic-loop", func() {
+		calls.Add(1)
+		panic("boom")
+	}, nil, nil)
+
+	// 持续 panic 循环滚动若干轮，制造重启边界窗口
+	time.Sleep(50 * time.Millisecond)
+	n := calls.Load()
+
+	cancel() // 契约停机形态：cancel-then-Wait
+	waitDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancel 后 Wait 未有界返回")
+	}
+
+	// 停机后新开轮有界：边界轮 ≤1（cancel 落在开轮瞬间至多再跑一轮）
+	time.Sleep(100 * time.Millisecond)
+	assert.LessOrEqual(t, calls.Load(), n+1, "停机后新开轮应有界（≤1）")
+}
+
+// TestGoRestart_WaitBlocksDuringPanicLoopUntilCancel panic 循环在途、
+// 未 cancel 时 Wait 不得提前放行——旧计账在退避间隙计数为 0，Wait 立即
+// 返回（use-after-close 洞）；全生命期计账下必须等到终退。
+func TestGoRestart_WaitBlocksDuringPanicLoopUntilCancel(t *testing.T) {
+	orig := restartBackoffBase
+	restartBackoffBase = time.Millisecond
+	t.Cleanup(func() { restartBackoffBase = orig })
+
+	var wg sync.WaitGroup
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	GoRestart(ctx, &wg, nil, "test-wait-blocks", func() {
+		panic("boom")
+	}, nil, nil)
+
+	waitDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+		t.Fatal("panic 循环在途时 Wait 不得提前放行")
+	case <-time.After(300 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-waitDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancel 后 Wait 未返回")
+	}
 }
